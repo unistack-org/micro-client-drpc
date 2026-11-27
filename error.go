@@ -1,7 +1,7 @@
 package drpc
 
 import (
-	"go.unistack.org/micro/v3/errors"
+	"go.unistack.org/micro/v5/errors"
 )
 
 func microError(err error) error {

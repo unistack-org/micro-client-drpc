@@ -5,12 +5,10 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
-	"go.unistack.org/micro/v5/broker"
 	"go.unistack.org/micro/v5/client"
 	"go.unistack.org/micro/v5/codec"
 	"go.unistack.org/micro/v5/errors"
@@ -34,7 +32,7 @@ func (d *drpcClient) call(ctx context.Context, addr string, req client.Request, 
 	if md, ok := metadata.FromOutgoingContext(ctx); ok {
 		header = make(map[string]string, len(md))
 		for k, v := range md {
-			header[strings.ToLower(k)] = v
+			header[strings.ToLower(k)] = strings.Join(v, ",")
 		}
 	} else {
 		header = make(map[string]string, 2)
@@ -48,7 +46,7 @@ func (d *drpcClient) call(ctx context.Context, addr string, req client.Request, 
 	ctx = dmetadata.AddPairs(ctx, header)
 	cf, err := d.newCodec(req.ContentType())
 	if err != nil {
-		return errors.InternalServerError("go.micro.client", err.Error())
+		return errors.InternalServerError("go.micro.client", "%s", err.Error())
 	}
 
 	// maxRecvMsgSize := d.maxRecvMsgSizeValue()
@@ -139,7 +137,7 @@ func (g *drpcClient) stream(ctx context.Context, addr string, req client.Request
 
 	cf, err := g.newCodec(req.ContentType())
 	if err != nil {
-		return errors.InternalServerError("go.micro.client", err.Error())
+		return errors.InternalServerError("go.micro.client", "%s", err.Error())
 	}
 
 	var dialCtx context.Context
@@ -320,9 +318,6 @@ func (d *drpcClient) Init(opts ...client.Option) error {
 	if err := d.opts.Meter.Init(); err != nil {
 		return err
 	}
-	if err := d.opts.Transport.Init(); err != nil {
-		return err
-	}
 
 	d.init = true
 
@@ -331,10 +326,6 @@ func (d *drpcClient) Init(opts ...client.Option) error {
 
 func (d *drpcClient) Options() client.Options {
 	return d.opts
-}
-
-func (d *drpcClient) NewMessage(topic string, msg interface{}, opts ...client.MessageOption) client.Message {
-	return newDRPCEvent(topic, msg, d.opts.ContentType, opts...)
 }
 
 func (d *drpcClient) NewRequest(service, method string, req interface{}, reqOpts ...client.RequestOption) client.Request {
@@ -377,11 +368,6 @@ func (d *drpcClient) Call(ctx context.Context, req client.Request, rsp interface
 	// make copy of call method
 	dcall := d.call
 
-	// wrap the call in reverse
-	for i := len(callOpts.CallWrappers); i > 0; i-- {
-		dcall = callOpts.CallWrappers[i-1](dcall)
-	}
-
 	// use the router passed as a call option, or fallback to the rpc clients router
 	if callOpts.Router == nil {
 		callOpts.Router = d.opts.Router
@@ -401,7 +387,7 @@ func (d *drpcClient) Call(ctx context.Context, req client.Request, rsp interface
 	// TODO apply any filtering here
 	routes, err := d.opts.Lookup(ctx, req, callOpts)
 	if err != nil {
-		return errors.InternalServerError("go.micro.client", err.Error())
+		return errors.InternalServerError("go.micro.client", "%s", err.Error())
 	}
 
 	// balance the list of nodes
@@ -415,7 +401,7 @@ func (d *drpcClient) Call(ctx context.Context, req client.Request, rsp interface
 		// call backoff first. Someone may want an initial start delay
 		t, err := callOpts.Backoff(ctx, req, i)
 		if err != nil {
-			return errors.InternalServerError("go.micro.client", err.Error())
+			return errors.InternalServerError("go.micro.client", "%s", err.Error())
 		}
 
 		// only sleep if greater than 0
@@ -520,7 +506,7 @@ func (g *drpcClient) Stream(ctx context.Context, req client.Request, opts ...cli
 		// TODO: move to internal lookup func
 		routes, err := g.opts.Lookup(ctx, req, callOpts)
 		if err != nil {
-			return nil, errors.InternalServerError("go.micro.client", err.Error())
+			return nil, errors.InternalServerError("go.micro.client", "%s", err.Error())
 		}
 
 		// balance the list of nodes
@@ -533,7 +519,7 @@ func (g *drpcClient) Stream(ctx context.Context, req client.Request, opts ...cli
 			// call backoff first. Someone may want an initial start delay
 			t, err := callOpts.Backoff(ctx, req, i)
 			if err != nil {
-				return nil, errors.InternalServerError("go.micro.client", err.Error())
+				return nil, errors.InternalServerError("go.micro.client", "%s", err.Error())
 			}
 
 			// only sleep if greater than 0
@@ -603,71 +589,6 @@ func (g *drpcClient) Stream(ctx context.Context, req client.Request, opts ...cli
 
 		return nil, grr
 	*/
-}
-
-func (c *drpcClient) BatchPublish(ctx context.Context, msgs []client.Message, opts ...client.PublishOption) error {
-	return c.publish(ctx, msgs, opts...)
-}
-
-func (c *drpcClient) Publish(ctx context.Context, msg client.Message, opts ...client.PublishOption) error {
-	return c.publish(ctx, []client.Message{msg}, opts...)
-}
-
-func (c *drpcClient) publish(ctx context.Context, ps []client.Message, opts ...client.PublishOption) error {
-	var body []byte
-
-	options := client.NewPublishOptions(opts...)
-
-	// get proxy
-	exchange := ""
-	if v, ok := os.LookupEnv("MICRO_PROXY"); ok {
-		exchange = v
-	}
-
-	omd, ok := metadata.FromOutgoingContext(ctx)
-	if !ok {
-		omd = metadata.New(2)
-	}
-
-	msgs := make([]*broker.Message, 0, len(ps))
-
-	for _, p := range ps {
-		md := metadata.Copy(omd)
-		md[metadata.HeaderContentType] = p.ContentType()
-
-		// passed in raw data
-		if d, ok := p.Payload().(*codec.Frame); ok {
-			body = d.Data
-		} else {
-			// use codec for payload
-			cf, err := c.newCodec(p.ContentType())
-			if err != nil {
-				return errors.InternalServerError("go.micro.client", err.Error())
-			}
-			// set the body
-			b, err := cf.Marshal(p.Payload())
-			if err != nil {
-				return errors.InternalServerError("go.micro.client", err.Error())
-			}
-			body = b
-		}
-
-		topic := p.Topic()
-		if len(exchange) > 0 {
-			topic = exchange
-		}
-
-		for k, v := range p.Metadata() {
-			md.Set(k, v)
-		}
-		md.Set(metadata.HeaderTopic, topic)
-		msgs = append(msgs, &broker.Message{Header: md, Body: body})
-	}
-
-	return c.opts.Broker.BatchPublish(ctx, msgs,
-		broker.PublishContext(ctx),
-		broker.PublishBodyOnly(options.BodyOnly),
-	)
 }
 
 func (d *drpcClient) String() string {
