@@ -5,7 +5,7 @@ go 1.27
 require (
 	go.unistack.org/micro-proto/v5 v5.0.0
 	go.unistack.org/micro/v5 v5.0.4
-	storj.io/drpc v0.0.34
+	storj.io/drpc v1.1.0
 )
 
 require (
